@@ -71,7 +71,14 @@ const el = {
   gridViewButton: $("gridViewButton"),
   listViewButton: $("listViewButton"),
   groupByDate: $("groupByDate"),
+  mobileGroupByDate: $("mobileGroupByDate"),
   manageCollectionsButton: $("manageCollectionsButton"),
+  filtersButton: $("filtersButton"),
+  filtersDialog: $("filtersDialog"),
+  filtersCloseButton: $("filtersCloseButton"),
+  secondaryFilterChips: $("secondaryFilterChips"),
+  collectionChips: $("collectionChips"),
+  collectionsMenu: $("collectionsMenu"),
   settingsCloseButton: $("settingsCloseButton"),
   settingsCancelButton: $("settingsCancelButton"),
   mergePeopleList:  $("mergePeopleList"),
@@ -177,15 +184,27 @@ function wireEvents() {
   el.switchUserButton.addEventListener("click", onSwitchUser);
   el.signOutButton.addEventListener("click", onLogout);
   el.settingsButton.addEventListener("click", openPeopleSettings);
-  el.manageCollectionsButton.addEventListener("click", openCollections);
+  el.manageCollectionsButton.addEventListener("click", () => {
+    el.collectionsMenu.open = false;
+    openCollections();
+  });
   el.collectionForm.addEventListener("submit", onCreateCollection);
   el.collectionsList.addEventListener("click", onCollectionAction);
   el.moveCollectionForm.addEventListener("submit", onMoveCollection);
   el.gridViewButton.addEventListener("click", () => setShelfView("grid"));
   el.listViewButton.addEventListener("click", () => setShelfView("list"));
   el.groupByDate.checked = groupByDate;
+  el.mobileGroupByDate.checked = groupByDate;
   setShelfView(shelfView, false);
-  el.groupByDate.addEventListener("change", () => { groupByDate = el.groupByDate.checked; localStorage.setItem("sl.groupDates", String(groupByDate)); renderFeed(); });
+  const onGroupByDateChange = (event) => {
+    groupByDate = event.currentTarget.checked;
+    el.groupByDate.checked = groupByDate;
+    el.mobileGroupByDate.checked = groupByDate;
+    localStorage.setItem("sl.groupDates", String(groupByDate));
+    renderFeed();
+  };
+  el.groupByDate.addEventListener("change", onGroupByDateChange);
+  el.mobileGroupByDate.addEventListener("change", onGroupByDateChange);
   el.settingsCloseButton.addEventListener("click", () => el.settingsDialog.close());
   el.settingsCancelButton.addEventListener("click", () => el.settingsDialog.close());
   el.mergePeopleList.addEventListener("click", onPersonSettingsClick);
@@ -199,6 +218,12 @@ function wireEvents() {
     if (!event.target.closest(".person-actions")) closePersonMenus();
   });
   el.mobileSearchToggle.addEventListener("click", toggleMobileSearch);
+  el.filtersButton.addEventListener("click", () => {
+    el.filtersDialog.showModal();
+    el.filtersButton.setAttribute("aria-expanded", "true");
+  });
+  el.filtersCloseButton.addEventListener("click", () => el.filtersDialog.close());
+  el.filtersDialog.addEventListener("close", () => el.filtersButton.setAttribute("aria-expanded", "false"));
   el.linkForm.addEventListener("submit", onSaveLink);
   el.cancelEditButton.addEventListener("click", () => {
     returnToPreviewId = null;
@@ -229,23 +254,26 @@ function wireEvents() {
     if (event.target === el.previewBackdrop) closePreview();
   });
   el.previewPanel.addEventListener("click", onPreviewPanelClick);
-  el.filterChips.addEventListener("click", (event) => {
-    const tagChip = event.target.closest("[data-tag-filter]");
-    if (tagChip) {
+  for (const filterGroup of [el.filterChips, el.secondaryFilterChips, el.collectionChips]) {
+    filterGroup.addEventListener("click", (event) => {
+      const tagChip = event.target.closest("[data-tag-filter]");
+      if (tagChip) {
+        hideToast();
+        activeTag = activeTag === tagChip.dataset.tagFilter ? null : tagChip.dataset.tagFilter;
+        activeFilter = "all";
+        renderFeed();
+        return;
+      }
+      const chip = event.target.closest("[data-filter]");
+      if (!chip) return;
       hideToast();
-      activeTag = activeTag === tagChip.dataset.tagFilter ? null : tagChip.dataset.tagFilter;
-      activeFilter = "all";
+      activeFilter = chip.dataset.filter;
+      activeCollection = null;
+      activeTag = null;
+      if (chip.dataset.filter.startsWith("collection:")) el.collectionsMenu.open = false;
       renderFeed();
-      return;
-    }
-    const chip = event.target.closest("[data-filter]");
-    if (!chip) return;
-    hideToast();
-    activeFilter = chip.dataset.filter;
-    activeCollection = null;
-    activeTag = null;
-    renderFeed();
-  });
+    });
+  }
   el.searchInput.addEventListener("input", () => {
     hideToast();
     renderFeed();
@@ -255,6 +283,7 @@ function wireEvents() {
     if (!event.target.closest(".link-menu-wrap")) closeLinkMenus();
     if (!event.target.closest(".user-menu-wrap")) closeUserMenu();
     if (!event.target.closest(".person-actions")) closePersonMenus();
+    if (!event.target.closest(".collections-menu")) el.collectionsMenu.open = false;
     if (window.matchMedia("(max-width: 599px)").matches && !event.target.closest(".header-search")) {
       closeMobileSearch();
     }
@@ -943,50 +972,66 @@ function renderFeed() {
 
 function renderFilterChips() {
   const people = [...new Set(session.links.map((link) => link.saverName))];
-  const mineCount = session.links.filter((link) => link.saverName === session.name).length;
-  const filters = [
+  const primaryFilters = [
     { key: "all", label: "All", count: session.links.filter((link) => !link.isArchived).length },
     { key: "mine", label: "Mine", count: session.links.filter((link) => !link.isArchived && link.saverName === session.name).length },
+    { key: "favorites", label: "★ Favorites", count: session.links.filter((link) => link.isFavorite).length },
+  ];
+  const secondaryFilters = [
     ...people.filter((name) => name !== session.name).map((name) => ({
       key: `person:${name}`,
       label: name,
       count: session.links.filter((link) => link.saverName === name).length,
     })),
-    { key: "favorites", label: "★ Favorites", count: session.links.filter((link) => link.isFavorite).length },
     { key: "pinned", label: "Pinned", count: session.links.filter((link) => !link.isArchived && link.isPinned).length },
     { key: "unseen", label: "Unseen", count: session.links.filter((link) => !link.isArchived && link.isUnseen).length },
     { key: "archived", label: "Archived", count: session.links.filter((link) => link.isArchived).length },
-    ...session.collections.map((collection) => ({ key: `collection:${collection.id}`, label: collection.name, count: collection.linkCount })),
   ];
   const tags = [...new Set(session.links.flatMap((link) => Array.isArray(link.tags) ? link.tags : []))]
     .sort((a, b) => a.localeCompare(b));
-  el.filterChips.textContent = "";
-  for (const filter of filters) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "filter-chip";
-    button.dataset.filter = filter.key;
-    button.setAttribute("aria-pressed", String(!activeTag && activeFilter === filter.key));
-    button.append(document.createTextNode(filter.label));
-    const count = document.createElement("span");
-    count.className = "filter-count";
-    count.textContent = String(filter.count);
-    button.append(count);
-    el.filterChips.append(button);
-  }
+  const collections = session.collections.map((collection) => ({ key: `collection:${collection.id}`, label: collection.name, count: collection.linkCount }));
+  for (const group of [el.filterChips, el.secondaryFilterChips, el.collectionChips]) group.textContent = "";
+  const appendFilters = (target, filters) => {
+    for (const filter of filters) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "filter-chip";
+      button.dataset.filter = filter.key;
+      button.setAttribute("aria-pressed", String(!activeTag && activeFilter === filter.key));
+      button.append(document.createTextNode(filter.label));
+      const count = document.createElement("span");
+      count.className = "filter-count";
+      count.textContent = String(filter.count);
+      button.append(count);
+      target.append(button);
+    }
+  };
+  appendFilters(el.filterChips, primaryFilters);
+  const desktopSecondaryStart = el.filterChips.children.length;
+  appendFilters(el.filterChips, secondaryFilters);
+  for (const button of [...el.filterChips.children].slice(desktopSecondaryStart)) button.classList.add("is-secondary");
+  appendFilters(el.secondaryFilterChips, secondaryFilters);
+  appendFilters(el.collectionChips, collections);
   for (const tag of tags) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "filter-chip tag-filter-chip";
-    button.dataset.tagFilter = tag;
-    button.setAttribute("aria-pressed", String(activeTag === tag));
-    button.append(document.createTextNode(`# ${tag}`));
-    const count = document.createElement("span");
-    count.className = "filter-count";
-    count.textContent = String(session.links.filter((link) => (link.tags || []).includes(tag)).length);
-    button.append(count);
-    el.filterChips.append(button);
+    for (const target of [el.filterChips, el.secondaryFilterChips]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "filter-chip tag-filter-chip";
+      if (target === el.filterChips) button.classList.add("is-secondary");
+      button.dataset.tagFilter = tag;
+      button.setAttribute("aria-pressed", String(activeTag === tag));
+      button.append(document.createTextNode(`# ${tag}`));
+      const count = document.createElement("span");
+      count.className = "filter-count";
+      count.textContent = String(session.links.filter((link) => (link.tags || []).includes(tag)).length);
+      button.append(count);
+      target.append(button);
+    }
   }
+  const hasMoreFilters = Boolean(activeTag || !groupByDate || ["pinned", "unseen", "archived"].includes(activeFilter) || activeFilter.startsWith("person:"));
+  el.filtersButton.classList.toggle("has-active", hasMoreFilters);
+  el.filtersButton.setAttribute("aria-pressed", String(hasMoreFilters));
+  el.collectionsMenu.querySelector("summary").classList.toggle("has-active", activeFilter.startsWith("collection:"));
 }
 
 function buildLinkItem(link, index = 0) {

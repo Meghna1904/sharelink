@@ -224,14 +224,43 @@
         <div class="shelf-heading-row">
           <p class="eyebrow">YOUR SHARED SHELF</p>
           <div class="shelf-view-controls" aria-label="Shelf view">
-            <button class="view-toggle is-active" id="gridViewButton" type="button" aria-pressed="true">Grid</button>
-            <button class="view-toggle" id="listViewButton" type="button" aria-pressed="false">List</button>
-            <label class="date-group-toggle"><input id="groupByDate" type="checkbox" checked /> Group by date</label>
-            <button class="view-toggle" id="manageCollectionsButton" type="button">Collections</button>
+            <div class="view-switch" role="group" aria-label="Shelf layout">
+              <button class="view-toggle is-active" id="gridViewButton" type="button" aria-label="Grid view" title="Grid view" aria-pressed="true">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="12" y="3" width="5" height="5" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg>
+              </button>
+              <button class="view-toggle" id="listViewButton" type="button" aria-label="List view" title="List view" aria-pressed="false">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7 4h10M7 10h10M7 16h10"/><circle cx="3.5" cy="4" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="16" r=".8"/></svg>
+              </button>
+            </div>
+            <button class="toolbar-action" id="filtersButton" type="button" aria-haspopup="dialog" aria-controls="filtersDialog" aria-expanded="false">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 5h14M5.5 10h9M8 15h4"/><circle cx="7" cy="5" r="1.5"/><circle cx="12" cy="10" r="1.5"/><circle cx="9" cy="15" r="1.5"/></svg>
+              <span>Filters</span><span class="filter-active-dot" aria-hidden="true"></span>
+            </button>
+            <label class="date-group-toggle desktop-date-group"><input id="groupByDate" type="checkbox" checked /><span>Group by date</span></label>
+            <details class="collections-menu" id="collectionsMenu">
+              <summary class="toolbar-action collections-trigger">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2.8 6.5h5l1.5 1.7h7.9v7.1a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V6.5Z"/><path d="M2.8 6.5V4.8a1 1 0 0 1 1-1h4l1.5 1.7"/></svg>
+                <span>Collections</span><span class="collections-chevron" aria-hidden="true">⌄</span>
+              </summary>
+              <div class="collections-popover">
+                <div id="collectionChips" class="collection-options" role="group" aria-label="Filter by collection"></div>
+                <button class="collection-manage" id="manageCollectionsButton" type="button">Manage collections</button>
+              </div>
+            </details>
           </div>
         </div>
         <div id="filterChips" class="filter-chips" role="group" aria-label="Filter links"></div>
       </section>
+
+      <dialog class="filter-options-dialog" id="filtersDialog" aria-labelledby="filtersHeading">
+        <div class="filter-dialog-header">
+          <div><p class="eyebrow">YOUR SHARED SHELF</p><h2 id="filtersHeading">Filters</h2></div>
+          <button class="dialog-close" type="button" id="filtersCloseButton" aria-label="Close filters">×</button>
+        </div>
+        <label class="date-group-toggle mobile-date-group"><input id="mobileGroupByDate" type="checkbox" checked /><span>Group by date</span></label>
+        <div class="filter-options-divider">More filters</div>
+        <div id="secondaryFilterChips" class="filter-chips filter-options-chips" role="group" aria-label="More filters"></div>
+      </dialog>
 
       <dialog class="settings-dialog collection-dialog" id="collectionsDialog" aria-labelledby="collectionsHeading">
         <div class="settings-header"><div><p class="eyebrow">YOUR SHARED SHELF</p><h2 id="collectionsHeading">Collections</h2></div><button class="dialog-close" type="button" data-close-dialog="collectionsDialog" aria-label="Close">×</button></div>
