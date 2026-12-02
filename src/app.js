@@ -1,4 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { extname, join, normalize, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
@@ -310,6 +314,80 @@ async function routeApi(req, res, url, ctx) {
         sendJson(res, auth.status, { error: auth.error });
         return;
     }
+    if (url.pathname === "/api/collections" && req.method === "GET") {
+        const collections = await ctx.db.all('SELECT c.id, c.name, c.position, COUNT(l.id)::int AS "linkCount" FROM collections c LEFT JOIN links l ON l.collection_id = c.id AND l.couple_id = c.couple_id WHERE c.couple_id = $1 GROUP BY c.id ORDER BY c.position, c.name', [auth.couple.id]);
+        sendJson(res, 200, { collections });
+        return;
+    }
+    if (url.pathname === "/api/collections" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const name = normalizeName(body?.["name"]);
+        if (!name || name.length > 40) {
+            sendJson(res, 400, { error: "Collection names must be 1 to 40 characters." });
+            return;
+        }
+        const duplicate = await ctx.db.get("SELECT id FROM collections WHERE couple_id = $1 AND LOWER(name) = LOWER($2)", [auth.couple.id, name]);
+        if (duplicate) {
+            sendJson(res, 409, { error: "That collection already exists." });
+            return;
+        }
+        const created = await ctx.db.get("INSERT INTO collections (couple_id, name, position) SELECT $1, $2, COALESCE(MAX(position), -1) + 1 FROM collections WHERE couple_id = $1 RETURNING id", [auth.couple.id, name]);
+        sendJson(res, 201, { collection: { id: created?.id, name, position: 0, linkCount: 0 } });
+        return;
+    }
+    const collectionMatch = url.pathname.match(/^\/api\/collections\/(\d+)$/);
+    if (collectionMatch && req.method === "PATCH") {
+        const id = Number(collectionMatch[1]);
+        const body = await readJsonBody(req);
+        const name = body?.["name"] === undefined ? undefined : normalizeName(body["name"]);
+        const position = body?.["position"] === undefined ? undefined : Number(body["position"]);
+        if (name !== undefined && (!name || name.length > 40)) {
+            sendJson(res, 400, { error: "Collection names must be 1 to 40 characters." });
+            return;
+        }
+        if (position !== undefined && (!Number.isInteger(position) || position < 0 || position > 1000)) {
+            sendJson(res, 400, { error: "Choose a valid collection order." });
+            return;
+        }
+        if (name !== undefined) {
+            const duplicate = await ctx.db.get("SELECT id FROM collections WHERE couple_id = $1 AND LOWER(name) = LOWER($2) AND id <> $3", [auth.couple.id, name, id]);
+            if (duplicate) {
+                sendJson(res, 409, { error: "That collection already exists." });
+                return;
+            }
+        }
+        const changed = await ctx.db.get("UPDATE collections SET name = COALESCE($3, name), position = COALESCE($4, position) WHERE id = $1 AND couple_id = $2 RETURNING id", [id, auth.couple.id, name ?? null, position ?? null]);
+        if (!changed) {
+            sendJson(res, 404, { error: "Collection not found." });
+            return;
+        }
+        sendJson(res, 200, { updated: true });
+        return;
+    }
+    if (collectionMatch && req.method === "DELETE") {
+        const id = Number(collectionMatch[1]);
+        const collection = await ctx.db.get("SELECT id FROM collections WHERE id = $1 AND couple_id = $2", [id, auth.couple.id]);
+        if (!collection) {
+            sendJson(res, 404, { error: "Collection not found." });
+            return;
+        }
+        await ctx.db.query("UPDATE links SET collection_id = NULL WHERE couple_id = $1 AND collection_id = $2", [auth.couple.id, id]);
+        await ctx.db.query("DELETE FROM collections WHERE id = $1 AND couple_id = $2", [id, auth.couple.id]);
+        sendJson(res, 200, { deleted: true });
+        return;
+    }
+    const seenMatch = url.pathname.match(/^\/api\/links\/(\d+)\/seen$/);
+    if (seenMatch && req.method === "POST") {
+        const linkId = Number(seenMatch[1]);
+        const exists = await ctx.db.get("SELECT id FROM links WHERE id = $1 AND couple_id = $2", [linkId, auth.couple.id]);
+        if (!exists) {
+            sendJson(res, 404, { error: "Link not found." });
+            return;
+        }
+        await ctx.db.query("INSERT INTO link_seen (link_id, member_id) VALUES ($1, $2) ON CONFLICT (link_id, member_id) DO NOTHING", [linkId, auth.memberId]);
+        sendJson(res, 200, { seen: true });
+        return;
+    }
     if (req.method === "POST" && url.pathname === "/api/preview-metadata") {
         const body = await readJsonBody(req);
         const targetUrl = normalizeUrl(body?.["url"]);
@@ -333,6 +411,11 @@ async function routeApi(req, res, url, ctx) {
                SELECT 1 FROM link_favorites
                WHERE link_id = links.id AND user_name = $2
              ) AS "isFavorite",
+             is_pinned AS "isPinned", is_archived AS "isArchived",
+             collection_id AS "collectionId",
+             (saver_name <> $2 AND saver_name <> 'Former member' AND NOT EXISTS (
+               SELECT 1 FROM link_seen WHERE link_id = links.id AND member_id = $3
+             )) AS "isUnseen",
              preview_image AS "previewImage", favicon_url AS "faviconUrl",
              description, site_name AS "siteName", metadata_fetched_at AS "metadataFetchedAt",
              saver_name AS "saverName",
@@ -340,8 +423,8 @@ async function routeApi(req, res, url, ctx) {
              updated_at AS "updatedAt"
       FROM links
       WHERE couple_id = $1
-      ORDER BY created_at DESC, id DESC
-    `, [auth.couple.id, auth.name]);
+      ORDER BY is_pinned DESC, created_at DESC, id DESC
+    `, [auth.couple.id, auth.name, auth.memberId]);
         sendJson(res, 200, { links: rows });
         return;
     }
@@ -352,6 +435,13 @@ async function routeApi(req, res, url, ctx) {
         if (!parsed.ok) {
             sendJson(res, 400, { error: parsed.error });
             return;
+        }
+        if (parsed.collectionId !== undefined && parsed.collectionId !== null) {
+            const collection = await ctx.db.get("SELECT id FROM collections WHERE id = $1 AND couple_id = $2", [parsed.collectionId, auth.couple.id]);
+            if (!collection) {
+                sendJson(res, 400, { error: "Choose a collection on this shelf." });
+                return;
+            }
         }
         const existingLinks = await ctx.db.all('SELECT id, url, title, saver_name AS "saverName", created_at AS "createdAt" FROM links WHERE couple_id = $1', [auth.couple.id]);
         const duplicate = existingLinks.find((link) => canonicalizeUrl(link.url) === canonicalizeUrl(parsed.url));
@@ -368,9 +458,9 @@ async function routeApi(req, res, url, ctx) {
         const row = await ctx.db.get(`
       INSERT INTO links (
         couple_id, url, title, og_title, note, saver_name, tags, preview_image, description,
-        site_name, favicon_url, metadata_fetched_at
+        site_name, favicon_url, metadata_fetched_at, collection_id
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
       RETURNING id
     `, [
             auth.couple.id,
@@ -385,6 +475,7 @@ async function routeApi(req, res, url, ctx) {
             normalizeText(metadata.siteName, 100) ?? "",
             normalizeUrl(metadata.favicon) ?? null,
             Object.values(metadata).some(Boolean) ? new Date() : null,
+            parsed.collectionId ?? null,
         ]);
         const link = await getLink(ctx.db, auth.couple.id, row.id, auth.name);
         sendJson(res, 201, { link });
@@ -461,6 +552,38 @@ async function routeApi(req, res, url, ctx) {
             id,
             auth.couple.id,
         ]);
+        sendJson(res, 200, { link: await getLink(ctx.db, auth.couple.id, id, auth.name) });
+        return;
+    }
+    const stateMatch = url.pathname.match(/^\/api\/links\/(\d+)\/state$/);
+    if (stateMatch && req.method === "PATCH") {
+        const id = Number(stateMatch[1]);
+        const existing = await getLink(ctx.db, auth.couple.id, id, auth.name);
+        if (!existing) {
+            sendJson(res, 404, { error: "Link not found." });
+            return;
+        }
+        const body = await readJsonBody(req);
+        const hasCollection = Object.prototype.hasOwnProperty.call(body ?? {}, "collectionId");
+        const hasPin = typeof body?.["isPinned"] === "boolean";
+        const hasArchive = typeof body?.["isArchived"] === "boolean";
+        if (!hasCollection && !hasPin && !hasArchive) {
+            sendJson(res, 400, { error: "Choose a shelf change." });
+            return;
+        }
+        if (hasCollection && body?.["collectionId"] !== null &&
+            (!Number.isInteger(body?.["collectionId"]) || Number(body?.["collectionId"]) < 1)) {
+            sendJson(res, 400, { error: "Choose a valid collection." });
+            return;
+        }
+        if (hasCollection && body?.["collectionId"] !== null) {
+            const collection = await ctx.db.get("SELECT id FROM collections WHERE id = $1 AND couple_id = $2", [body?.["collectionId"], auth.couple.id]);
+            if (!collection) {
+                sendJson(res, 400, { error: "Choose a collection on this shelf." });
+                return;
+            }
+        }
+        await ctx.db.query("UPDATE links SET is_pinned = COALESCE($3, is_pinned), is_archived = COALESCE($4, is_archived), collection_id = CASE WHEN $5 THEN $6 ELSE collection_id END WHERE id = $1 AND couple_id = $2", [id, auth.couple.id, hasPin ? body?.["isPinned"] : null, hasArchive ? body?.["isArchived"] : null, hasCollection, hasCollection ? body?.["collectionId"] : null]);
         sendJson(res, 200, { link: await getLink(ctx.db, auth.couple.id, id, auth.name) });
         return;
     }
@@ -568,6 +691,10 @@ function validateLinkBody(body, { requireUrl }) {
     const title = raw?.["title"] === undefined ? undefined : normalizeText(raw["title"], 140);
     const note = raw?.["note"] === undefined ? undefined : normalizeText(raw["note"], 600);
     const tags = raw?.["tags"] === undefined ? undefined : normalizeTags(raw["tags"]);
+    const collectionId = raw?.["collectionId"] === undefined ? undefined
+        : raw["collectionId"] === null ? null
+            : typeof raw["collectionId"] === "number" && Number.isInteger(raw["collectionId"]) && raw["collectionId"] > 0
+                ? raw["collectionId"] : Number.NaN;
     if (requireUrl && !url)
         return { ok: false, error: "Enter a valid http or https URL." };
     if (url === null)
@@ -578,12 +705,15 @@ function validateLinkBody(body, { requireUrl }) {
         return { ok: false, error: "Note must be 600 characters or fewer." };
     if (tags === null)
         return { ok: false, error: "Use up to 10 tags, each 24 characters or fewer." };
+    if (Number.isNaN(collectionId))
+        return { ok: false, error: "Choose a valid collection." };
     return {
         ok: true,
         url: url ?? undefined,
         title: title ?? undefined,
         note: note ?? undefined,
         tags: tags ?? undefined,
+        collectionId,
     };
 }
 function normalizeTags(value) {
@@ -623,7 +753,7 @@ async function authenticateRequest(req, db, codeSecret) {
     if (!person) {
         return { ok: false, status: 401, error: "Choose an existing name or create a new one first." };
     }
-    return { ok: true, name: person.name, couple };
+    return { ok: true, name: person.name, memberId: person.id, couple };
 }
 async function authenticateOwnerRequest(req, db, codeSecret) {
     const auth = await authenticateRequest(req, db, codeSecret);
@@ -671,6 +801,7 @@ async function getLink(db, coupleId, linkId, userName) {
              SELECT 1 FROM link_favorites
              WHERE link_id = links.id AND user_name = $3
            ) AS "isFavorite",
+             is_pinned AS "isPinned", is_archived AS "isArchived", collection_id AS "collectionId", FALSE AS "isUnseen",
            preview_image AS "previewImage", favicon_url AS "faviconUrl",
            description, site_name AS "siteName", metadata_fetched_at AS "metadataFetchedAt",
            saver_name AS "saverName",
@@ -783,25 +914,22 @@ function emptyPageMetadata() {
 }
 async function fetchPageMetadata(url) {
     const empty = emptyPageMetadata();
-    const controller = new AbortController();
-    // Production hosts often have slower outbound connections than local dev.
-    // Keep comfortably within the Vercel function's configured 15 second limit.
-    const timer = setTimeout(() => controller.abort(), 8000);
     try {
-        const response = await fetch(url, {
-            signal: controller.signal,
-            headers: {
-                accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                "accept-language": "en-US,en;q=0.9",
-                // A number of sites serve a challenge page or omit OG tags for unknown
-                // server-side user agents. Use a conventional browser UA for metadata.
-                "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            },
-        });
-        const contentType = response.headers.get("content-type") ?? "";
-        if (!response.ok || !contentType.includes("text/html"))
+        let currentUrl = new URL(url);
+        let response;
+        for (let redirects = 0; redirects <= 4; redirects++) {
+            response = await requestPublicPage(currentUrl);
+            if (![301, 302, 303, 307, 308].includes(response.status))
+                break;
+            const location = response.headers.location;
+            if (!location || redirects === 4)
+                return empty;
+            currentUrl = new URL(location, currentUrl);
+        }
+        if (!response || response.status < 200 || response.status >= 300 ||
+            !(response.headers["content-type"] ?? "").toLowerCase().includes("text/html"))
             return empty;
-        const html = await response.text();
+        const html = response.body.toString("utf8");
         const metaValues = new Map();
         for (const tagMatch of html.matchAll(/<meta\b[^>]*>/gi)) {
             const tag = tagMatch[0];
@@ -811,7 +939,7 @@ async function fetchPageMetadata(url) {
                 metaValues.set(key.toLowerCase(), decodeHtml(value).trim());
         }
         const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-        const pageUrl = response.url || url;
+        const pageUrl = currentUrl.toString();
         const imageValue = metaValues.get("og:image") || metaValues.get("og:image:secure_url") ||
             metaValues.get("twitter:image") || metaValues.get("twitter:image:src") || "";
         const title = metaValues.get("og:title") || metaValues.get("twitter:title") ||
@@ -842,9 +970,86 @@ async function fetchPageMetadata(url) {
     catch {
         return empty;
     }
-    finally {
-        clearTimeout(timer);
+}
+async function requestPublicPage(target) {
+    if (!["http:", "https:"].includes(target.protocol) || target.username || target.password ||
+        (target.protocol === "http:" && target.port && target.port !== "80") ||
+        (target.protocol === "https:" && target.port && target.port !== "443")) {
+        throw new Error("Metadata requests only support public HTTP and HTTPS sites.");
     }
+    const host = target.hostname.replace(/^\[|\]$/g, "");
+    const resolved = isIP(host)
+        ? [{ address: host, family: isIP(host) }]
+        : await lookup(host, { all: true, verbatim: true });
+    if (!resolved.length || resolved.some(({ address }) => !isPublicAddress(address))) {
+        throw new Error("Metadata requests cannot reach private or reserved network addresses.");
+    }
+    // Connect to the checked IP directly so DNS cannot change between
+    // validation and the socket connection.
+    const address = resolved[0];
+    const client = target.protocol === "https:" ? httpsRequest : httpRequest;
+    return new Promise((resolve, reject) => {
+        const request = client({
+            protocol: target.protocol,
+            hostname: address.address,
+            family: address.family,
+            port: target.port || (target.protocol === "https:" ? 443 : 80),
+            path: target.pathname + target.search,
+            method: "GET",
+            servername: isIP(host) ? undefined : host,
+            headers: {
+                host: target.host,
+                accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                "user-agent": "ShareLink metadata preview",
+            },
+            timeout: 7000,
+        }, (response) => {
+            const chunks = [];
+            let size = 0;
+            response.on("data", (chunk) => {
+                const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                size += buffer.length;
+                if (size > 512_000) {
+                    request.destroy(new Error("Metadata response is too large."));
+                    return;
+                }
+                chunks.push(buffer);
+            });
+            response.on("end", () => resolve({
+                status: response.statusCode ?? 0,
+                headers: response.headers,
+                body: Buffer.concat(chunks),
+            }));
+        });
+        request.on("timeout", () => request.destroy(new Error("Metadata request timed out.")));
+        request.on("error", reject);
+        request.end();
+    });
+}
+export function isPublicAddress(address) {
+    const family = isIP(address);
+    if (family === 4) {
+        const [a, b, c] = address.split(".").map(Number);
+        if (a === undefined || b === undefined || c === undefined)
+            return false;
+        return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+            (a === 100 && b >= 64 && b <= 127) ||
+            (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && (b === 0 || b === 168 || b === 2 || b === 88 && c === 99)) ||
+            (a === 198 && (b === 18 || b === 19 || b === 51 && c === 100)) ||
+            (a === 203 && b === 0 && c === 113));
+    }
+    if (family !== 6)
+        return false;
+    const normalized = address.toLowerCase();
+    if (!/^[23]/.test(normalized))
+        return false; // Only globally routed IPv6 unicast is eligible.
+    if (normalized.startsWith("3fff:") || normalized.startsWith("2001:0:") ||
+        normalized.startsWith("2001:10:") || normalized.startsWith("2001:2:") ||
+        normalized.startsWith("2001:db8:") || normalized.startsWith("2002:"))
+        return false;
+    return true;
 }
 function resolveMetadataUrl(base, value) {
     try {

@@ -18,6 +18,17 @@ export interface Link {
   siteName: string;
   faviconUrl: string | null;
   metadataFetchedAt: string | null;
+  isPinned: boolean;
+  isArchived: boolean;
+  isUnseen: boolean;
+  collectionId: number | null;
+}
+
+export interface Collection {
+  id: number;
+  name: string;
+  position: number;
+  linkCount: number;
 }
 
 export interface Couple {
@@ -87,6 +98,9 @@ export function openDatabase(connectionString?: string): DbClient {
       ALTER TABLE links ADD COLUMN IF NOT EXISTS site_name TEXT NOT NULL DEFAULT '';
       ALTER TABLE links ADD COLUMN IF NOT EXISTS favicon_url TEXT;
       ALTER TABLE links ADD COLUMN IF NOT EXISTS metadata_fetched_at TIMESTAMP;
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE links ADD COLUMN IF NOT EXISTS collection_id INTEGER;
 
       CREATE TABLE IF NOT EXISTS members (
         id SERIAL PRIMARY KEY,
@@ -132,6 +146,29 @@ export function openDatabase(connectionString?: string): DbClient {
         PRIMARY KEY (link_id, user_name)
       );
 
+      CREATE TABLE IF NOT EXISTS collections (
+        id SERIAL PRIMARY KEY,
+        couple_id INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        UNIQUE (couple_id, name)
+      );
+
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'links_collection_id_fkey') THEN
+          ALTER TABLE links ADD CONSTRAINT links_collection_id_fkey
+            FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE SET NULL;
+        END IF;
+      END $$;
+
+      CREATE TABLE IF NOT EXISTS link_seen (
+        link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+        member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        seen_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (link_id, member_id)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_links_couple_created
         ON links (couple_id, created_at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_links_couple_saver
@@ -167,7 +204,7 @@ export function closeDatabase(db: DbClient): Promise<void> {
 }
 
 function createMemoryDb(): DbClient {
-  interface CoupleRow { id: number; code_hash: string; created_at: string; }
+  interface CoupleRow { id: number; code_hash: string; created_at: string; owner_name?: string | null; }
   interface MemberRow { id: number; couple_id: number; name: string; active: boolean; created_at: string; }
   interface LinkRow {
     id: number;
@@ -184,6 +221,9 @@ function createMemoryDb(): DbClient {
     site_name: string;
     favicon_url: string | null;
     metadata_fetched_at: string | null;
+    is_pinned: boolean;
+    is_archived: boolean;
+    collection_id: number | null;
     created_at: string;
     updated_at: string;
   }
@@ -192,13 +232,38 @@ function createMemoryDb(): DbClient {
   const members: MemberRow[] = [];
   const memberRemovals: { token: string; couple_id: number; member_name: string; link_ids: number[]; favorite_link_ids: number[]; created_at: string }[] = [];
   const links: LinkRow[] = [];
+  const collections: { id: number; couple_id: number; name: string; position: number }[] = [];
+  const seenLinks = new Set<string>();
   let coupleIdSeq = 1;
   let memberIdSeq = 1;
   let linkIdSeq = 1;
+  let collectionIdSeq = 1;
 
   return {
     async query(text: string, params: unknown[] = []): Promise<void> {
-      if (text.includes("WITH requested AS") && text.includes("UPDATE links")) {
+      if (text.includes("INSERT INTO collections")) {
+        const [coupleId, name] = params;
+        if (!collections.some((collection) => collection.couple_id === Number(coupleId) && collection.name.toLowerCase() === String(name).toLowerCase())) {
+          collections.push({ id: collectionIdSeq++, couple_id: Number(coupleId), name: String(name), position: collections.filter((collection) => collection.couple_id === Number(coupleId)).length });
+        }
+      } else if (text.includes("UPDATE collections SET name")) {
+        const [id, coupleId, name, position] = params;
+        const collection = collections.find((row) => row.id === Number(id) && row.couple_id === Number(coupleId));
+        if (collection) { if (name !== null) collection.name = String(name); if (position !== null) collection.position = Number(position); }
+      } else if (text.includes("DELETE FROM collections")) {
+        const [id, coupleId] = params;
+        const index = collections.findIndex((row) => row.id === Number(id) && row.couple_id === Number(coupleId));
+        if (index >= 0) collections.splice(index, 1);
+      } else if (text.includes("UPDATE links SET collection_id = NULL")) {
+        const [coupleId, collectionId] = params;
+        for (const link of links) if (link.couple_id === Number(coupleId) && link.collection_id === Number(collectionId)) link.collection_id = null;
+      } else if (text.includes("INSERT INTO link_seen")) {
+        const [linkId, memberId] = params; seenLinks.add(`${memberId}:${linkId}`);
+      } else if (text.includes("UPDATE links SET is_pinned")) {
+        const [id, coupleId, isPinned, isArchived, hasCollection, collectionId] = params;
+        const link = links.find((row) => row.id === Number(id) && row.couple_id === Number(coupleId));
+        if (link) { if (isPinned !== null) link.is_pinned = Boolean(isPinned); if (isArchived !== null) link.is_archived = Boolean(isArchived); if (hasCollection) link.collection_id = collectionId === null ? null : Number(collectionId); }
+      } else if (text.includes("WITH requested AS") && text.includes("UPDATE links")) {
         const [coupleId, sourceNames, keepName] = params as [number, string[], string];
         const sources = new Set(sourceNames.map(String));
         for (const link of links) {
@@ -220,6 +285,10 @@ function createMemoryDb(): DbClient {
         if (!couples.some((c) => c.code_hash === codeHash)) {
           couples.push({ id: coupleIdSeq++, code_hash: codeHash, created_at: new Date().toISOString() });
         }
+      } else if (text.includes("UPDATE couples SET owner_name")) {
+        const [coupleId, ownerName] = params;
+        const couple = couples.find((row) => row.id === Number(coupleId));
+        if (couple && (text.includes("owner_name IS NULL") ? !couple.owner_name : true)) couple.owner_name = String(ownerName);
       } else if (text.includes("INSERT INTO link_favorites")) {
         const [id, userName] = params;
         const link = links.find((l) => l.id === Number(id));
@@ -267,6 +336,12 @@ function createMemoryDb(): DbClient {
       }
     },
     async all<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
+      if (text.includes("FROM collections c") && text.includes("LEFT JOIN links")) {
+        const coupleId = Number(params[0]);
+        return collections.filter((row) => row.couple_id === coupleId).sort((a, b) => a.position - b.position || a.name.localeCompare(b.name)).map((row) => ({
+          id: row.id, name: row.name, position: row.position, linkCount: links.filter((link) => link.couple_id === coupleId && link.collection_id === row.id).length,
+        })) as unknown as T[];
+      }
       if (text.includes("FROM members m") && text.includes("LEFT JOIN links")) {
         const coupleId = Number(params[0]);
         return members
@@ -282,7 +357,7 @@ function createMemoryDb(): DbClient {
         const coupleId = Number(params[0]);
         const matching = links
           .filter((l) => l.couple_id === coupleId)
-          .sort((a, b) => b.id - a.id)
+          .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || b.id - a.id)
           .map((l) => ({
             id: l.id,
             url: l.url,
@@ -294,6 +369,10 @@ function createMemoryDb(): DbClient {
             updatedAt: l.updated_at,
             tags: l.tags,
             isFavorite: l.favorite_user_names.has(String(params[1] ?? "")),
+            isPinned: l.is_pinned,
+            isArchived: l.is_archived,
+            collectionId: l.collection_id,
+            isUnseen: l.saver_name !== String(params[1] ?? "") && l.saver_name !== "Former member" && !seenLinks.has(`${params[2]}:${l.id}`),
             previewImage: l.preview_image,
             description: l.description,
             siteName: l.site_name,
@@ -305,6 +384,27 @@ function createMemoryDb(): DbClient {
       return [];
     },
     async get<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T | undefined> {
+      if (text.includes("INSERT INTO collections") && text.includes("RETURNING id")) {
+        const [coupleId, name] = params;
+        const existing = collections.find((row) => row.couple_id === Number(coupleId) && row.name.toLowerCase() === String(name).toLowerCase());
+        if (existing) return { id: existing.id } as unknown as T;
+        const row = { id: collectionIdSeq++, couple_id: Number(coupleId), name: String(name), position: collections.filter((entry) => entry.couple_id === Number(coupleId)).length };
+        collections.push(row); return { id: row.id } as unknown as T;
+      }
+      if (text.includes("UPDATE collections SET name")) {
+        const [id, coupleId, name, position] = params;
+        const row = collections.find((entry) => entry.id === Number(id) && entry.couple_id === Number(coupleId));
+        if (!row) return undefined; if (name !== null) row.name = String(name); if (position !== null) row.position = Number(position); return { id: row.id } as unknown as T;
+      }
+      if (text.includes("FROM collections") && text.includes("LOWER(name) = LOWER($2)")) {
+        const [coupleId, name, excludedId] = params;
+        const row = collections.find((entry) => entry.couple_id === Number(coupleId) && entry.name.toLowerCase() === String(name).toLowerCase() && (excludedId === undefined || entry.id !== Number(excludedId)));
+        return row ? ({ id: row.id } as unknown as T) : undefined;
+      }
+      if (text.includes("FROM collections") && text.includes("WHERE id = $1 AND couple_id = $2")) {
+        const [id, coupleId] = params; const row = collections.find((entry) => entry.id === Number(id) && entry.couple_id === Number(coupleId));
+        return row ? ({ id: row.id } as unknown as T) : undefined;
+      }
       if (text.includes("WITH requested AS") && text.includes("UPDATE links")) {
         const [coupleId, sourceNames, keepName] = params as [number, string[], string];
         const sources = new Set(sourceNames.map(String));
@@ -335,7 +435,7 @@ function createMemoryDb(): DbClient {
         return c ? ({ id: c.id } as unknown as T) : undefined;
       }
       if (text.includes("INSERT INTO links") && text.includes("RETURNING id")) {
-        const [coupleId, url, title, ogTitle, note, saverName, tags, previewImage, description, siteName, faviconUrl, metadataFetchedAt] = params;
+        const [coupleId, url, title, ogTitle, note, saverName, tags, previewImage, description, siteName, faviconUrl, metadataFetchedAt, collectionId] = params;
         const newLink: LinkRow = {
           id: linkIdSeq++,
           couple_id: Number(coupleId),
@@ -351,6 +451,9 @@ function createMemoryDb(): DbClient {
           site_name: String(siteName ?? ""),
           favicon_url: faviconUrl ? String(faviconUrl) : null,
           metadata_fetched_at: metadataFetchedAt ? new Date(String(metadataFetchedAt)).toISOString() : null,
+          is_pinned: false,
+          is_archived: false,
+          collection_id: collectionId === null || collectionId === undefined ? null : Number(collectionId),
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
@@ -372,6 +475,10 @@ function createMemoryDb(): DbClient {
           updatedAt: l.updated_at,
           tags: l.tags,
           isFavorite: l.favorite_user_names.has(String(params[2] ?? "")),
+          isPinned: l.is_pinned,
+          isArchived: l.is_archived,
+          isUnseen: false,
+          collectionId: l.collection_id,
           previewImage: l.preview_image,
           description: l.description,
           siteName: l.site_name,

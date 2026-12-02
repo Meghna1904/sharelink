@@ -6,6 +6,7 @@
     <title>ShareLink — a quiet place for two</title>
     <meta name="description" content="A private space for two people to save and share links together." />
     <meta name="theme-color" content="#151110" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 
     <!-- One warm, compact type system for the whole app. -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -193,6 +194,7 @@
               <label for="noteInput">Note</label>
               <textarea id="noteInput" name="note" rows="2" placeholder="Add a thought…" aria-label="Note" maxlength="600"></textarea>
             </div>
+            <div class="field collection-field"><label for="linkCollection">Collection</label><select id="linkCollection"><option value="">No collection</option></select></div>
             <div class="field">
               <label for="tagEntryInput">Tags</label>
               <div class="tag-input-shell" id="tagInputShell">
@@ -214,9 +216,30 @@
       <div class="list-status" id="listStatus" aria-live="polite" aria-atomic="true"></div>
 
       <section class="feed-toolbar" aria-label="Search and filter saved links">
-        <p class="eyebrow">YOUR SHARED SHELF</p>
+        <div class="shelf-heading-row">
+          <p class="eyebrow">YOUR SHARED SHELF</p>
+          <div class="shelf-view-controls" aria-label="Shelf view">
+            <button class="view-toggle is-active" id="gridViewButton" type="button" aria-pressed="true">Grid</button>
+            <button class="view-toggle" id="listViewButton" type="button" aria-pressed="false">List</button>
+            <label class="date-group-toggle"><input id="groupByDate" type="checkbox" checked /> Group by date</label>
+            <button class="view-toggle" id="manageCollectionsButton" type="button">Collections</button>
+          </div>
+        </div>
         <div id="filterChips" class="filter-chips" role="group" aria-label="Filter links"></div>
       </section>
+
+      <dialog class="settings-dialog collection-dialog" id="collectionsDialog" aria-labelledby="collectionsHeading">
+        <div class="settings-header"><div><p class="eyebrow">YOUR SHARED SHELF</p><h2 id="collectionsHeading">Collections</h2></div><button class="dialog-close" type="button" data-close-dialog="collectionsDialog" aria-label="Close">×</button></div>
+        <p class="settings-copy">Keep related links together. Collections stay in this shelf.</p>
+        <form id="collectionForm" class="collection-create-form"><label class="sr-only" for="collectionNameInput">Collection name</label><input id="collectionNameInput" maxlength="40" placeholder="New collection name" required /><button class="btn-save" type="submit">Add</button></form>
+        <p id="collectionError" class="form-error" role="alert"></p>
+        <div id="collectionsList" class="collections-list"></div>
+      </dialog>
+      <dialog class="settings-dialog collection-dialog" id="moveCollectionDialog" aria-labelledby="moveCollectionHeading">
+        <div class="settings-header"><div><p class="eyebrow">ORGANIZE LINK</p><h2 id="moveCollectionHeading">Move to collection</h2></div><button class="dialog-close" type="button" data-close-dialog="moveCollectionDialog" aria-label="Close">×</button></div>
+        <form id="moveCollectionForm" class="collection-create-form"><label class="sr-only" for="moveCollectionSelect">Choose a collection</label><select id="moveCollectionSelect"><option value="">No collection</option></select><button class="btn-save" type="submit">Move</button></form>
+        <p id="moveCollectionError" class="form-error" role="alert"></p>
+      </dialog>
 
       <!-- ── Empty state ─────────────────────────────────────────── -->
       <div class="empty-state hidden" id="emptyState" aria-label="No links saved yet">
@@ -307,6 +330,9 @@
             <div class="link-menu hidden" role="menu">
               <button class="menu-item edit-title-link" type="button" role="menuitem">Edit title</button>
               <button class="menu-item edit-details-link" type="button" role="menuitem">Edit note / tags</button>
+              <button class="menu-item pin-link" type="button" role="menuitem">Pin to top</button>
+              <button class="menu-item archive-link" type="button" role="menuitem">Archive link</button>
+              <button class="menu-item collection-link" type="button" role="menuitem">Move to collection…</button>
               <button class="menu-item delete-link" type="button" role="menuitem">Delete link</button>
             </div>
           </div>

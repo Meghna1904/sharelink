@@ -2214,6 +2214,35 @@ input::placeholder, textarea::placeholder { color: #b0a498; opacity: 1; }
 .preview-action { color: #b0a498; border: 1px solid #342b25; background: transparent; }
 .preview-action:hover { color: #f3ede6; background: #26201b; }
 
+/* Shelf controls and compact collection management */
+.shelf-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.shelf-heading-row .eyebrow { margin: 0; }
+.shelf-view-controls { display: flex; align-items: center; gap: 6px; }
+.view-toggle { min-height: 30px; padding: 0 10px; border: 1px solid #342b25; border-radius: 999px; color: #b0a498; background: transparent; font-size: 11px; white-space: nowrap; }
+.view-toggle:hover, .view-toggle.is-active { border-color: #e0825e; color: #e0825e; background: rgba(224,130,94,.1); }
+.view-toggle:disabled { opacity: .35; cursor: default; }
+.date-group-toggle { display: inline-flex; align-items: center; gap: 5px; color: #b0a498; font-size: 11px; white-space: nowrap; }
+.date-group-toggle input { accent-color: #e0825e; }
+.link-state-badge { align-self: flex-start; width: fit-content; padding: 2px 7px; border-radius: 999px; font: 500 9px/1.4 "Geist Mono", ui-monospace, monospace; letter-spacing: .05em; }
+.unseen-badge { color: #e0825e; background: rgba(224,130,94,.13); }
+.pinned-badge { color: #c1a76f; background: rgba(193,167,111,.12); }
+.link-item.is-archived { opacity: .72; }
+.no-date-groups .day-items { padding-top: 0; }
+.list-view .day-items { grid-template-columns: 1fr; gap: 8px; }
+.list-view .link-item { min-height: 84px; padding: 14px 150px 14px 66px; display: flex; align-items: center; }
+.list-view .link-attribution { top: 50%; left: 15px; transform: translateY(-50%); }
+.list-view .link-body { min-height: 0; padding: 0; gap: 3px; }
+.list-view .link-meta { margin-top: 3px; padding-top: 0; }
+.list-view .link-note, .list-view .link-tags { display: none; }
+.collection-create-form { display: flex; gap: 8px; margin: 16px 0 4px; }
+.collection-create-form input, .collection-create-form select, .collection-rename-input { min-width: 0; flex: 1; height: 38px; padding: 0 11px; border: 1px solid #342b25; border-radius: 9px; color: #f3ede6; background: #151110; }
+.collection-create-form .btn-save { min-height: 38px; padding-inline: 15px; }
+.collections-list { display: grid; gap: 8px; margin-top: 12px; }
+.collection-row { display: flex; align-items: center; gap: 6px; padding: 8px; border: 1px solid #342b25; border-radius: 10px; }
+.collection-count { color: #b0a498; font: 11px "Geist Mono", ui-monospace, monospace; white-space: nowrap; }
+.collection-delete { color: #d9a493; }
+.collection-dialog { width: min(560px, calc(100vw - 32px)); }
+
 @media (max-width: 719px) {
   .day-items { grid-template-columns: 1fr; }
 }
@@ -2239,6 +2268,13 @@ input::placeholder, textarea::placeholder { color: #b0a498; opacity: 1; }
   .link-title { font-size: 15px; }
   .link-meta { font-size: 11px; gap: 10px; }
   .ctrl-btn { width: 27px; height: 27px; }
+  .shelf-heading-row { align-items: flex-start; flex-direction: column; }
+  .shelf-view-controls { max-width: 100%; flex-wrap: wrap; }
+  .list-view .link-item { min-height: 84px; padding: 13px 82px 13px 57px; }
+  .list-view .link-controls { top: 50%; right: 9px; transform: translateY(-50%); }
+  .list-view .link-attribution { left: 12px; }
+  .collection-row { flex-wrap: wrap; }
+  .collection-rename-input { flex-basis: 55%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .link-item, .composer-extra { animation: none; }

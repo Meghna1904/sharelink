@@ -24,6 +24,10 @@ ShareLink is the fix. Paste a link, and it lands on a shelf you both can see, so
 - **Notes and tags** for when a link needs a reason ("for the trip", "try this Friday").
 - **Search that covers everything.** Titles, URLs, notes, and tags, all at once.
 - **Filters that make sense.** Your links, their links, favorites, or a single tag.
+- **Collections, pins, and archives.** Organize links in named collections, pin regular reads, or archive items without deleting them.
+- **New links stand out.** Links saved by another member remain marked unseen until you open their detail panel.
+- **Grid or list.** Switch layouts and turn date grouping on or off without leaving the shelf.
+- **Quick actions.** Open, copy, favorite, edit, pin, archive, and move a link from its card.
 - **Favorites that belong to you.** Either of you can favorite any link, and your stars stay yours.
 - **Link previews.** Open a saved link to see its description and image, then follow through to the site.
 - **Edit or delete your own links.** Nobody can tidy up yours but you.
@@ -33,7 +37,7 @@ ShareLink is the fix. Paste a link, and it lands on a shelf you both can see, so
 
 ![ShareLink sign-in screen](docs/images/sign-in.png)
 
-There is no signup. Type a name and a shared code (4 to 80 characters). The first time a code is used, the space is created. The other person types the same code and they are in.
+Enter the shared PIN (4 to 80 characters) to open the shelf. That step never creates a member. Choose an existing name, or select **I’m new here** to create one. The new-name flow checks for one-letter typos, and you can remember your identity on the device.
 
 ## How sharing works
 
@@ -42,6 +46,7 @@ Your shelf is only as private as your code, so make it a good one.
 - The database stores the code as an HMAC-SHA256 hash rather than plain text.
 - The browser keeps your session in local storage, including the code needed to reconnect.
 - Anyone who knows the code can open that space. Treat it like a shared password.
+- Link preview metadata is fetched only from public HTTP or HTTPS destinations. Each redirect is checked again, DNS results are screened for private and reserved addresses, and requests are pinned to the checked IP.
 - In production, set a strong `CODE_HASH_SECRET`. If you change that secret later, existing spaces become unreachable until you restore the original.
 
 ## Run it locally
@@ -99,4 +104,4 @@ Deliberately simple.
 npm test
 ```
 
-The suite covers session creation, link operations, authorization, and error handling.
+The suite covers PIN-only shelf opening, member creation, link operations, duplicate URL detection, collections, pin/archive state, unseen markers, authorization, and error handling. Run it with `npm test`.

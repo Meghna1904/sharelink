@@ -5,11 +5,14 @@
 ══════════════════════════════════════════════════════════════════════ */
 
 /* ── Session state ────────────────────────────────────────────────────── */
-const session = { name: "", code: "", links: [], people: [], ownerName: null };
+const session = { name: "", code: "", links: [], people: [], ownerName: null, collections: [] };
 let matchedPerson = null;
 let activePersonAction = null;
 let activeFilter = "all";
 let activeTag = null;
+let activeCollection = null;
+let shelfView = localStorage.getItem("sl.view") === "list" ? "list" : "grid";
+let groupByDate = localStorage.getItem("sl.groupDates") !== "false";
 let metadataPreviewTimer = 0;
 let metadataPreviewRevision = 0;
 let autoFetchedTitle = "";
@@ -19,6 +22,7 @@ const persistedFavorites = new Map();
 const favoriteRemovalTimers = new Map();
 let toastTimer = 0;
 let activeFavoriteToast = null;
+let activeMoveLinkId = null;
 let activePreviewId = null;
 let previewOpener = null;
 let returnToPreviewId = null;
@@ -54,6 +58,20 @@ const el = {
   signOutButton:    $("signOutButton"),
   settingsButton:   $("settingsButton"),
   settingsDialog:   $("settingsDialog"),
+  collectionsDialog: $("collectionsDialog"),
+  collectionsList: $("collectionsList"),
+  collectionForm: $("collectionForm"),
+  collectionNameInput: $("collectionNameInput"),
+  collectionError: $("collectionError"),
+  moveCollectionDialog: $("moveCollectionDialog"),
+  moveCollectionForm: $("moveCollectionForm"),
+  moveCollectionSelect: $("moveCollectionSelect"),
+  moveCollectionError: $("moveCollectionError"),
+  linkCollection: $("linkCollection"),
+  gridViewButton: $("gridViewButton"),
+  listViewButton: $("listViewButton"),
+  groupByDate: $("groupByDate"),
+  manageCollectionsButton: $("manageCollectionsButton"),
   settingsCloseButton: $("settingsCloseButton"),
   settingsCancelButton: $("settingsCancelButton"),
   mergePeopleList:  $("mergePeopleList"),
@@ -159,6 +177,15 @@ function wireEvents() {
   el.switchUserButton.addEventListener("click", onSwitchUser);
   el.signOutButton.addEventListener("click", onLogout);
   el.settingsButton.addEventListener("click", openPeopleSettings);
+  el.manageCollectionsButton.addEventListener("click", openCollections);
+  el.collectionForm.addEventListener("submit", onCreateCollection);
+  el.collectionsList.addEventListener("click", onCollectionAction);
+  el.moveCollectionForm.addEventListener("submit", onMoveCollection);
+  el.gridViewButton.addEventListener("click", () => setShelfView("grid"));
+  el.listViewButton.addEventListener("click", () => setShelfView("list"));
+  el.groupByDate.checked = groupByDate;
+  setShelfView(shelfView, false);
+  el.groupByDate.addEventListener("change", () => { groupByDate = el.groupByDate.checked; localStorage.setItem("sl.groupDates", String(groupByDate)); renderFeed(); });
   el.settingsCloseButton.addEventListener("click", () => el.settingsDialog.close());
   el.settingsCancelButton.addEventListener("click", () => el.settingsDialog.close());
   el.mergePeopleList.addEventListener("click", onPersonSettingsClick);
@@ -215,6 +242,7 @@ function wireEvents() {
     if (!chip) return;
     hideToast();
     activeFilter = chip.dataset.filter;
+    activeCollection = null;
     activeTag = null;
     renderFeed();
   });
@@ -747,11 +775,93 @@ function hideSkeleton() {
 async function loadLinks() {
   const data = await api("/api/links");
   session.links = data.links;
+  await loadCollections();
   persistedFavorites.clear();
   favoriteRevisions.clear();
   for (const link of session.links) persistedFavorites.set(link.id, Boolean(link.isFavorite));
   hideSkeleton();
   renderFeed();
+}
+
+async function loadCollections() {
+  const data = await api("/api/collections");
+  session.collections = data.collections || [];
+  if (!el.linkCollection) return;
+  const selected = el.linkCollection.value;
+  el.linkCollection.textContent = "";
+  const none = document.createElement("option"); none.value = ""; none.textContent = "No collection"; el.linkCollection.append(none);
+  for (const collection of session.collections) {
+    const option = document.createElement("option"); option.value = String(collection.id); option.textContent = collection.name; el.linkCollection.append(option);
+  }
+  if ([...el.linkCollection.options].some((option) => option.value === selected)) el.linkCollection.value = selected;
+}
+
+function setShelfView(view, persist = true) {
+  shelfView = view === "list" ? "list" : "grid";
+  el.gridViewButton?.classList.toggle("is-active", shelfView === "grid");
+  el.listViewButton?.classList.toggle("is-active", shelfView === "list");
+  el.gridViewButton?.setAttribute("aria-pressed", String(shelfView === "grid"));
+  el.listViewButton?.setAttribute("aria-pressed", String(shelfView === "list"));
+  if (persist) localStorage.setItem("sl.view", shelfView);
+  if (el.linkFeed) renderFeed();
+}
+
+async function openCollections() {
+  await loadCollections();
+  renderCollectionsList();
+  clearError(el.collectionError);
+  el.collectionsDialog.showModal();
+}
+
+function renderCollectionsList() {
+  el.collectionsList.textContent = "";
+  if (!session.collections.length) {
+    const empty = document.createElement("p"); empty.className = "settings-copy"; empty.textContent = "No collections yet. Add one above."; el.collectionsList.append(empty); return;
+  }
+  session.collections.forEach((collection, index) => {
+    const row = document.createElement("div"); row.className = "collection-row"; row.dataset.id = collection.id;
+    const input = document.createElement("input"); input.className = "collection-rename-input"; input.maxLength = 40; input.value = collection.name; input.setAttribute("aria-label", `Rename ${collection.name}`);
+    const count = document.createElement("span"); count.className = "collection-count"; count.textContent = `${collection.linkCount} links`;
+    const up = document.createElement("button"); up.type = "button"; up.className = "view-toggle"; up.dataset.collectionAction = "up"; up.textContent = "↑"; up.disabled = index === 0; up.setAttribute("aria-label", `Move ${collection.name} up`);
+    const down = document.createElement("button"); down.type = "button"; down.className = "view-toggle"; down.dataset.collectionAction = "down"; down.textContent = "↓"; down.disabled = index === session.collections.length - 1; down.setAttribute("aria-label", `Move ${collection.name} down`);
+    const save = document.createElement("button"); save.type = "button"; save.className = "view-toggle"; save.dataset.collectionAction = "save"; save.textContent = "Save";
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "view-toggle collection-delete"; remove.dataset.collectionAction = "delete"; remove.textContent = "Remove";
+    row.append(input, count, up, down, save, remove); el.collectionsList.append(row);
+  });
+}
+
+async function onCreateCollection(event) {
+  event.preventDefault(); clearError(el.collectionError);
+  const name = el.collectionNameInput.value.trim(); if (!name) return;
+  try { await api("/api/collections", { method: "POST", body: { name } }); el.collectionNameInput.value = ""; await loadCollections(); renderCollectionsList(); renderFeed(); }
+  catch (error) { showError(el.collectionError, error.message || "Could not create collection."); }
+}
+
+async function onCollectionAction(event) {
+  const button = event.target.closest("[data-collection-action]"); if (!button) return;
+  const row = button.closest(".collection-row"); const id = Number(row.dataset.id); const index = session.collections.findIndex((item) => item.id === id); const action = button.dataset.collectionAction;
+  try {
+    if (action === "save") await api(`/api/collections/${id}`, { method: "PATCH", body: { name: row.querySelector("input").value.trim() } });
+    if (action === "delete") {
+      if (!await showConfirm(`Remove “${session.collections[index].name}”? Its links will stay on the shelf.`)) return;
+      await api(`/api/collections/${id}`, { method: "DELETE" });
+    }
+    if (action === "up" || action === "down") {
+      const nextIndex = index + (action === "up" ? -1 : 1);
+      const reordered = [...session.collections]; const [moving] = reordered.splice(index, 1); reordered.splice(nextIndex, 0, moving);
+      for (const [position, collection] of reordered.entries()) await api(`/api/collections/${collection.id}`, { method: "PATCH", body: { position } });
+    }
+    await loadCollections(); renderCollectionsList(); renderFeed();
+  } catch (error) { showError(el.collectionError, error.message || "Could not update collection."); }
+}
+
+async function onMoveCollection(event) {
+  event.preventDefault();
+  if (activeMoveLinkId === null) return;
+  try {
+    await api(`/api/links/${activeMoveLinkId}/state`, { method: "PATCH", body: { collectionId: el.moveCollectionSelect.value ? Number(el.moveCollectionSelect.value) : null } });
+    el.moveCollectionDialog.close(); activeMoveLinkId = null; await loadLinks();
+  } catch (error) { showError(el.moveCollectionError, error.message || "Could not move this link."); }
 }
 
 async function loadPeople() {
@@ -763,13 +873,19 @@ async function loadPeople() {
 
 function renderFeed() {
   el.linkFeed.textContent = "";
+  el.linkFeed.classList.toggle("list-view", shelfView === "list");
+  el.linkFeed.classList.toggle("no-date-groups", !groupByDate);
   renderFilterChips();
   el.emptyState.classList.toggle("hidden", session.links.length > 0);
   const query = el.searchInput.value.trim().toLocaleLowerCase();
   const visibleLinks = session.links.filter((link) => {
+    if (activeFilter === "archived" ? !link.isArchived : link.isArchived) return false;
     if (activeFilter === "mine" && link.saverName !== session.name) return false;
     if (activeFilter === "favorites" && !link.isFavorite) return false;
+    if (activeFilter === "pinned" && !link.isPinned) return false;
+    if (activeFilter === "unseen" && !link.isUnseen) return false;
     if (activeFilter.startsWith("person:") && link.saverName !== activeFilter.slice(7)) return false;
+    if (activeFilter.startsWith("collection:") && link.collectionId !== Number(activeFilter.slice(11))) return false;
     if (activeTag && !(Array.isArray(link.tags) ? link.tags : []).includes(activeTag)) return false;
     if (!query) return true;
     const searchable = [
@@ -784,6 +900,18 @@ function renderFeed() {
   }
 
   if (!visibleLinks.length) return;
+
+  if (!groupByDate) {
+    const group = document.createElement("section");
+    group.className = "day-group no-date-group";
+    const container = document.createElement("ol");
+    container.className = "day-items";
+    container.setAttribute("role", "list");
+    visibleLinks.forEach((link, index) => container.append(buildLinkItem(link, index)));
+    group.append(container);
+    el.linkFeed.append(group);
+    return;
+  }
 
   // Group by calendar day
   const groups = new Map();
@@ -817,14 +945,18 @@ function renderFilterChips() {
   const people = [...new Set(session.links.map((link) => link.saverName))];
   const mineCount = session.links.filter((link) => link.saverName === session.name).length;
   const filters = [
-    { key: "all", label: "All", count: session.links.length },
-    { key: "mine", label: "Mine", count: mineCount },
+    { key: "all", label: "All", count: session.links.filter((link) => !link.isArchived).length },
+    { key: "mine", label: "Mine", count: session.links.filter((link) => !link.isArchived && link.saverName === session.name).length },
     ...people.filter((name) => name !== session.name).map((name) => ({
       key: `person:${name}`,
       label: name,
       count: session.links.filter((link) => link.saverName === name).length,
     })),
     { key: "favorites", label: "★ Favorites", count: session.links.filter((link) => link.isFavorite).length },
+    { key: "pinned", label: "Pinned", count: session.links.filter((link) => !link.isArchived && link.isPinned).length },
+    { key: "unseen", label: "Unseen", count: session.links.filter((link) => !link.isArchived && link.isUnseen).length },
+    { key: "archived", label: "Archived", count: session.links.filter((link) => link.isArchived).length },
+    ...session.collections.map((collection) => ({ key: `collection:${collection.id}`, label: collection.name, count: collection.linkCount })),
   ];
   const tags = [...new Set(session.links.flatMap((link) => Array.isArray(link.tags) ? link.tags : []))]
     .sort((a, b) => a.localeCompare(b));
@@ -874,6 +1006,8 @@ function buildLinkItem(link, index = 0) {
   const tags = frag.querySelector(".link-tags");
 
   item.dataset.id = link.id;
+  item.classList.toggle("is-pinned", Boolean(link.isPinned));
+  item.classList.toggle("is-archived", Boolean(link.isArchived));
   const displayTitle = displayTitleFor(link);
   item.setAttribute("aria-label", `Open ${displayTitle}`);
 
@@ -891,6 +1025,12 @@ function buildLinkItem(link, index = 0) {
 
   // Link content
   title.textContent = displayTitle;
+  if (link.isUnseen) {
+    const badge = document.createElement("span"); badge.className = "link-state-badge unseen-badge"; badge.textContent = "NEW"; title.before(badge);
+  }
+  if (link.isPinned) {
+    const badge = document.createElement("span"); badge.className = "link-state-badge pinned-badge"; badge.textContent = "Pinned"; title.before(badge);
+  }
 
   const linkTags = Array.isArray(link.tags) ? link.tags : [];
   if (linkTags.length) {
@@ -946,6 +1086,10 @@ function buildLinkItem(link, index = 0) {
   editTitleBtn?.classList.toggle("hidden", !isMine);
   editDetailsBtn?.classList.toggle("hidden", !isMine);
   deleteBtn?.classList.toggle("hidden", !isMine);
+  const pinBtn = frag.querySelector(".pin-link");
+  const archiveBtn = frag.querySelector(".archive-link");
+  if (pinBtn) pinBtn.textContent = link.isPinned ? "Unpin" : "Pin to top";
+  if (archiveBtn) archiveBtn.textContent = link.isArchived ? "Restore from archive" : "Archive link";
 
   return frag;
 }
@@ -961,6 +1105,9 @@ async function onFeedClick(e) {
   const deleteBtn = e.target.closest(".delete-link");
   const favoriteBtn = e.target.closest(".favorite-link");
   const copyBtn = e.target.closest(".copy-link");
+  const pinBtn = e.target.closest(".pin-link");
+  const archiveBtn = e.target.closest(".archive-link");
+  const collectionBtn = e.target.closest(".collection-link");
   const tagButton = e.target.closest("[data-tag-filter]");
   const item    = e.target.closest(".link-item");
 
@@ -1008,6 +1155,26 @@ async function onFeedClick(e) {
   if (favoriteBtn) {
     const previousFavorite = Boolean(link.isFavorite);
     setFavorite(link, !previousFavorite, { showToast: true, previousFavorite });
+    return;
+  }
+
+  if (pinBtn || archiveBtn || collectionBtn) {
+    closeLinkMenus();
+    try {
+      let body;
+      if (pinBtn) body = { isPinned: !link.isPinned };
+      if (archiveBtn) body = { isArchived: !link.isArchived };
+      if (collectionBtn) {
+        activeMoveLinkId = link.id;
+        el.moveCollectionSelect.textContent = "";
+        const none = document.createElement("option"); none.value = ""; none.textContent = "No collection"; el.moveCollectionSelect.append(none);
+        session.collections.forEach((collection) => { const option = document.createElement("option"); option.value = String(collection.id); option.textContent = collection.name; el.moveCollectionSelect.append(option); });
+        el.moveCollectionSelect.value = link.collectionId ? String(link.collectionId) : "";
+        clearError(el.moveCollectionError); el.moveCollectionDialog.showModal(); return;
+      }
+      await api(`/api/links/${link.id}/state`, { method: "PATCH", body });
+      await loadLinks();
+    } catch (error) { showStatusError(error.message || "Could not update this link."); }
     return;
   }
 
@@ -1101,6 +1268,11 @@ function onGlobalKeydown(event) {
 function openPreview(link, opener, { focus = true } = {}) {
   const isAlreadyOpen = !el.previewBackdrop.classList.contains("hidden");
   activePreviewId = link.id;
+  if (link.isUnseen) {
+    link.isUnseen = false;
+    renderFeed();
+    api(`/api/links/${link.id}/seen`, { method: "POST" }).catch(() => {});
+  }
   if (!isAlreadyOpen) previewOpener = opener;
   el.previewBackdrop.classList.remove("hidden");
   document.body.classList.add("preview-open");
@@ -1654,6 +1826,7 @@ async function onSaveLink(e) {
   };
 
   const editingId = el.editingId.value;
+  if (!editingId) body.collectionId = el.linkCollection.value ? Number(el.linkCollection.value) : null;
 
   if (!body.url && !editingId) {
     setInputInvalid(el.urlInput, true);
@@ -1720,6 +1893,7 @@ function startEdit(link, focusField = "title") {
   el.titleInput.value = displayTitleFor(link);
   autoFetchedTitle = "";
   el.noteInput.value  = link.note ?? "";
+  el.linkCollection.value = link.collectionId ? String(link.collectionId) : "";
   setTagValues(Array.isArray(link.tags) ? link.tags : []);
   el.composerPreview.classList.remove("hidden");
   el.composerDomain.textContent = domainOf(link.url);
